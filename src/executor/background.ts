@@ -47,8 +47,6 @@ export const cancelled = new WeakSet<Agent>()
 /** The pending join of each worker's subagents, which DSH cannot cancel, so a later look joins the same one. */
 const joins = new WeakMap<Agent, Promise<boolean>>()
 function childrenEnd(subagents: Subagents, agent: Agent): Promise<boolean> {
-  // The same older or partial surface handled in `stopSubagents`: nothing to join, so no children hold the turn.
-  if (typeof subagents.waitForChildren !== 'function') return Promise.resolve(false)
   let join = joins.get(agent)
   if (!join) {
     join = subagents.waitForChildren(agent).finally(() => { joins.delete(agent) })
@@ -143,9 +141,6 @@ export async function collectJob(ctx: Context, sessionId: string, job: { id: str
 export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = false): Promise<void> {
   const subagents = subagentsOf(ctx)
   if (!subagents) return
-  // A DSH whose subagent service exposes a different surface cannot be asked to release children; the Session and its
-  // subagents still end with the Assignment, so that is nothing to do rather than a failed cleanup.
-  if (typeof subagents.listChildren !== 'function' || typeof subagents.drainChildren !== 'function') return
   // The catalog lists every subagent the Session had; one that ended has no agent.
   const live = (await subagents.listChildren(agent.id)).map(child => child.id).filter(id => ctx.agents.get(id as SessionId))
   if (!live.length) return
@@ -166,6 +161,5 @@ export async function stopBackground(ctx: Context, sessionId: string, reason: st
   await killJobs(ctx, sessionId, reason).catch((error: unknown) => { failures.push(error) })
   const agent = ctx.agents.get(sessionId as SessionId)
   if (agent) await stopSubagents(ctx, agent, keepInbox).catch((error: unknown) => { failures.push(error) })
-  // Name the inner causes: an AggregateError message alone hides whether killing jobs or releasing subagents failed.
-  if (failures.length) throw new AggregateError(failures, `Stopping the background work of ${sessionId} failed: ${failures.map(error => error instanceof Error ? error.message : String(error)).join('; ')}`)
+  if (failures.length) throw new AggregateError(failures, `Stopping the background work of ${sessionId} failed`)
 }

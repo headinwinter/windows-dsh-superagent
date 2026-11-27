@@ -1,6 +1,9 @@
 /** Type-only management API contract between the web panel and host routes, imported by the panel without bundling host code. */
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { PromptConfig, Prompts } from './prompts.ts'
+import type { LoginView } from './github-login.ts'
+import type { InstanceState } from './instances.ts'
+import type { LoginView as FeishuLoginView } from './feishu-login.ts'
 import type { PromptsView, StateView, TicketPageView } from './http.ts'
 import type { HistoryView } from './settings-history.ts'
 import type { OverviewView } from './views/overview.ts'
@@ -39,6 +42,14 @@ export interface Api {
   'GET policy/history': { response: HistoryView }
   'POST policy-sync/:id': { response: { policy: unknown } }
   'POST setup/check': { response: { restarting: true } }
+  'GET instances': { response: InstanceState[] }
+  'POST instances/:id/start': { response: InstanceState }
+  'GET github/login': { response: LoginView }
+  'POST github/login': { response: LoginView }
+  'DELETE github/login': { response: LoginView }
+  'GET feishu/login': { response: FeishuLoginView }
+  'POST feishu/login': { response: FeishuLoginView }
+  'DELETE feishu/login': { response: FeishuLoginView }
   'GET models': { response: ModelCatalog }
   'GET prompts': { query?: { revision?: number; offset?: number }; response: PromptsView }
   'PUT prompts': { body: { config: PromptConfig; baseRevision: number }; response: { revision: number; context_delivery: Delivery } }

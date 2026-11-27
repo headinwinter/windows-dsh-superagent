@@ -15,38 +15,16 @@ export const feishuChatLink = (brand: 'feishu' | 'lark', chatId: string): string
  */
 const gone = (error: unknown): boolean => error instanceof CliError && error.code !== undefined && (error.code === 230011
   || /withdrawn/i.test(error.message) || (Math.floor(error.code / 100) === 2300 && /not found/i.test(error.message)))
-/** Feishu rejects a message whose content exceeds its roughly 30 KB body limit, so a long answer is delivered as consecutive replies. */
-const CHUNK_CHARS = 3500
-/** Splits text into Feishu-sized pieces, preferring paragraph then line boundaries so Markdown stays readable. */
-export function chunks(text: string): string[] {
-  if (text.length <= CHUNK_CHARS) return [text]
-  const pieces: string[] = []
-  let rest = text
-  while (rest.length > CHUNK_CHARS) {
-    let cut = rest.lastIndexOf('\n\n', CHUNK_CHARS)
-    if (cut < CHUNK_CHARS / 2) cut = rest.lastIndexOf('\n', CHUNK_CHARS)
-    if (cut < CHUNK_CHARS / 2) cut = CHUNK_CHARS
-    pieces.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n+/, '')
-  }
-  if (rest) pieces.push(rest)
-  return pieces
-}
 /** Replies in the topic of the target message; Feishu keeps at most one reply per idempotency key (the outgoing message's `message.id`). */
 export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
   const messageId = message.channel.address.messageId
   if (!messageId) throw new Error('Missing Feishu reply target')
   const text = checkedImText(message.text)
-  const pieces = chunks(text)
-  for (const [index, piece] of pieces.entries()) {
-    // One idempotency key per piece, kept within Feishu's 50-character limit.
-    const idempotencyKey = `${message.id.slice(0, 44)}#${index + 1}`
-    const reply = ['im', '+messages-reply', '--message-id', messageId, '--markdown', piece, '--reply-in-thread', '--idempotency-key', idempotencyKey]
-    try { await host.commands.lark(reply) }
-    catch (error) {
-      if (gone(error)) return 'gone'
-      throw error
-    }
+  const reply = ['im', '+messages-reply', '--message-id', messageId, '--markdown', text, '--reply-in-thread', '--idempotency-key', message.id]
+  try { await host.commands.lark(reply) }
+  catch (error) {
+    if (gone(error)) return 'gone'
+    throw error
   }
   return 'sent'
 }

@@ -6,6 +6,14 @@
 
 > **来源说明**：整个项目是上述官方研究原型的衍生版本，沿用 MIT 协议。原项目**明确说明自己是研究原型、不是生产软件**，本仓库只做 Windows 兼容改造，不改变这一性质。`docs/` 下的编号文档是上游原文，仍然适用。
 
+## v0.2.0 新增
+
+- **面板内 GitHub 登录**：设置 → 部署里点「登录 GitHub」，走设备码流程，凭证写入智能体 CLI 自己的配置目录，不经过面板。
+- **面板内飞书机器人配置**：飞书出问题时点「配置飞书机器人」，走 `lark-cli config init --new` 的验证链接流程，完成后自动设为 bot-only 的 strict mode。
+- **实例管理页**：新增「实例」tab，列出同机其他 Superagent 实例（不同 profile / 仓库），可一键启动并捕获面板 URL 与一次性 token。
+- **Windows 修复**：master Session 的工具限制改用 `pwsh`（原来硬编码 `bash` 在 Windows 上会启动失败）；实例启动改用 WMI + 环境变量传参，规避 `.cmd` 与转义问题；worker shim 用新版 marker 格式。
+- **git 直连**：prepare 命令用 `http.sslBackend=schannel` 走 Windows 原生证书，不再依赖本地代理端口。
+
 ---
 
 ## 为什么需要这个仓库

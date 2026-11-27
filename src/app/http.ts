@@ -13,6 +13,11 @@ import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
 import { UserError, type EngineForPeople, type Ticket } from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
+import { executable } from '../deployment.ts'
+import { withoutDirectory, workerBin } from '../infra/environment.ts'
+import type { GithubLogin } from './github-login.ts'
+import type { InstanceManager } from './instances.ts'
+import type { FeishuLogin } from './feishu-login.ts'
 import type { DshExecutor } from '../executor/dsh.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
@@ -38,6 +43,9 @@ export interface HttpHost {
   readonly settings: Pick<Settings, 'view' | 'save' | 'pause' | 'sync' | 'refreshLabels'>
   readonly engine: EngineForPeople
   readonly executor: Pick<DshExecutor, 'activeCount'>
+  readonly githubLogin: Pick<GithubLogin, 'status' | 'start' | 'cancel'>
+  readonly feishuLogin: Pick<FeishuLogin, 'status' | 'start' | 'cancel'>
+  readonly instances: Pick<InstanceManager, 'list' | 'start'>
   readonly health: Record<string, Health>
   readonly machine: Machine
   readonly masterId: string
@@ -152,6 +160,35 @@ function routes(runtime: HttpHost): Routes {
   const { store } = runtime
   const ticket = (id: string) => { if (!store.tickets.get(id)) throw new RouteError(404, 'Ticket not found'); return id }
   const promptBody = (input: { body: (maxBytes?: number) => Promise<unknown> }) => input.body(4 * runtime.machine.promptMaxChars.get() + 4096)
+  // The shim directory is excluded from PATH so the host resolves the real CLI the agent uses.
+  const agentCli = (): string => {
+    const stateDir = runtime.machine.stateDir
+    const name = String(store.settings().sources.github?.config.cli ?? '')
+    if (!name) throw new RouteError(400, 'Set the agent GitHub CLI first')
+    try {
+      return executable(name, withoutDirectory(process.env.PATH ?? '', workerBin(stateDir)), workerBin(stateDir))
+    } catch (error) {
+      throw new RouteError(400, error instanceof Error ? error.message : String(error))
+    }
+  }
+  // The Feishu shim pins its own config directory through its .env file; spawning it is enough.
+  const feishuCli = (): string => {
+    const stateDir = runtime.machine.stateDir
+    const name = String(store.settings().sources.feishu?.config.cli ?? '')
+    if (!name) throw new RouteError(400, 'Set the Feishu bot CLI first')
+    try {
+      return executable(name, withoutDirectory(process.env.PATH ?? '', workerBin(stateDir)), workerBin(stateDir))
+    } catch (error) {
+      throw new RouteError(400, error instanceof Error ? error.message : String(error))
+    }
+  }
+  // Restarting re-resolves the deployment, which is how a successful login leaves the setup gate.
+  let resuming = false
+  const resume = () => {
+    if (resuming || runtime.configured()) return
+    resuming = true
+    setTimeout(() => { resuming = false; try { runtime.checkSetup() } catch { /* already complete */ } }, 0)
+  }
   return {
     'GET state': () => stateView(runtime),
     'GET overview': () => overview(views(runtime), runtime.health, policyVersion(store.settings()),
@@ -203,6 +240,30 @@ function routes(runtime: HttpHost): Routes {
     'GET policy/history': () => policyHistory(store, runtime.sources, policyVersion(store.settings())),
     'POST policy-sync/:id': async ({ params }) => ({ policy: await runtime.settings.sync(params.id) }),
     'POST setup/check': () => { runtime.checkSetup(); return { restarting: true } },
+    'GET instances': () => runtime.instances.list(),
+    'POST instances/:id/start': async ({ params }) => runtime.instances.start(params.id),
+    'GET github/login': () => {
+      const view = runtime.githubLogin.status()
+      if (view.state === 'authorized') resume()
+      return view
+    },
+    'POST github/login': async () => {
+      const view = await runtime.githubLogin.start(agentCli())
+      if (view.state === 'authorized') resume()
+      return view
+    },
+    'DELETE github/login': () => { runtime.githubLogin.cancel(); return runtime.githubLogin.status() },
+    'GET feishu/login': () => {
+      const view = runtime.feishuLogin.status()
+      if (view.state === 'authorized') resume()
+      return view
+    },
+    'POST feishu/login': async () => {
+      const view = await runtime.feishuLogin.start(feishuCli(), process.env)
+      if (view.state === 'authorized') resume()
+      return view
+    },
+    'DELETE feishu/login': () => { runtime.feishuLogin.cancel(); return runtime.feishuLogin.status() },
     'GET models': () => runtime.models(),
     'GET prompts': ({ query }) => { const { revision, offset } = PromptsQuery.parse(query); return promptsView(runtime, revision, offset) },
     'PUT prompts': async input => {

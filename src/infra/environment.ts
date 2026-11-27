@@ -60,8 +60,7 @@ export function agentVariables(stateDir: string): Record<string, string | undefi
 /** True when a regular file starts with the dsh-superagent marker in its first two lines; a symbolic link, directory, or other non-regular file never counts as written by dsh-superagent. */
 async function written(file: string): Promise<boolean> {
   if (!(await lstat(file)).isFile()) return false
-  // A Windows shim carries the marker in a batch `rem` comment line, which also ends with a carriage return.
-  const head = (await readFile(file, 'utf8')).split('\n', 2).map(line => line.replace(/\r$/, '').replace(/^rem /, ''))
+  const head = (await readFile(file, 'utf8')).split('\n', 2)
   return [MARKER, ...LEGACY_MARKERS].some(marker => head.includes(marker))
 }
 async function own(file: string, text: string, mode = 0o644): Promise<void> {
@@ -85,16 +84,11 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
   for (const name of before) { const file = join(dir, name); if (!await written(file)) throw new SetupError('foreignFile', { file }) }
   // Workers may be running concurrently: write each shim to a temp file and atomically rename it so no command ever resolves past the shim directory.
   const kept = new Set<string>()
-  // Windows cannot execute a `#!/bin/sh` file: a child process needs an executable image or a PATHEXT extension, so the
-  // shims become `.cmd` batch files there. Their target is always an absolute path, so PATH recursion cannot occur.
-  const windows = process.platform === 'win32'
-  const shim = async (name: string, body: string, winBody: string): Promise<void> => {
-    const file = windows ? `${name}.cmd` : name
-    const temporary = join(dir, `.${file}.${process.pid}.tmp`)
-    const content = windows ? `@echo off\r\nrem ${MARKER}\r\n${winBody}\r\n` : `#!/bin/sh\n${MARKER}\n${body}\n`
-    await writeFile(temporary, content, { mode: 0o755 })
-    await rename(temporary, join(dir, file))
-    kept.add(file)
+  const shim = async (name: string, body: string): Promise<void> => {
+    const temporary = join(dir, `.${name}.${process.pid}.tmp`)
+    await writeFile(temporary, `#!/bin/sh\n${MARKER}\n${body}\n`, { mode: 0o755 })
+    await rename(temporary, join(dir, name))
+    kept.add(name)
   }
   const withoutShims = [
     `self=${shellQuote(dir)}`, 'rest=', 'IFS=:', 'set -f',
@@ -102,15 +96,11 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
     'set +f', 'unset IFS', 'PATH=$rest', 'export PATH',
   ].join('\n')
   const run = (program: string): string => `${withoutShims}\nexec ${shellQuote(program)} "$@"`
-  const winRun = (program: string): string => `"${program}" %*`
   const fail = (message: string): string => `echo ${shellQuote(message)} >&2\nexit 1`
-  const winFail = (message: string): string => `echo ${message} 1>&2\r\nexit /b 1`
-  await shim('gh', run(github.cli), winRun(github.cli))
-  await shim('lark-cli', feishu ? run(feishu.cli) : fail('lark-cli is unavailable: this installation has no Feishu bot.'),
-    feishu ? winRun(feishu.cli) : winFail('lark-cli is unavailable: this installation has no Feishu bot.'))
+  await shim('gh', run(github.cli))
+  await shim('lark-cli', feishu ? run(feishu.cli) : fail('lark-cli is unavailable: this installation has no Feishu bot.'))
   for (const name of new Set(blockedCommands.filter(name => !WORKER_COMMANDS.includes(name)))) {
-    const message = `${name} is blocked in this installation; use gh, which acts as ${github.login}.`
-    await shim(name, fail(message), winFail(message))
+    await shim(name, fail(`${name} is blocked in this installation; use gh, which acts as ${github.login}.`))
   }
   for (const name of before) if (!kept.has(name)) await unlink(join(dir, name))
   await own(workerGitConfig(stateDir), [
@@ -149,11 +139,7 @@ export async function verifyEnvironment(deployment: Pick<Deployment, 'github' | 
   const { github, stateDir } = deployment
   // `-z` separates fields with NUL and never quotes paths.
   const helpers = (await runAsWorker(subprocess, ['git', 'config', '-z', '--show-origin', '--get-all', 'credential.https://github.com.helper'], stateDir, AbortSignal.any([signal, AbortSignal.timeout(60_000)])).catch(() => '')).split('\0')
-  // Git prints a normalized drive path; on Windows stateDir may use the `//?/` UNC form, whose `join` result keeps the prefix.
-  const normal = (value: string): string => value.startsWith('file:')
-    ? `file:${value.slice(5).replace(/^\\\\\?\\/, '')}`
-    : value.replace(/^\\\\\?\\/, '')
-  if (helpers.map(normal).join('\0') !== [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''].map(normal).join('\0')) throw new SetupError('gitTooOld')
+  if (helpers.join('\0') !== [`file:${workerGitConfig(stateDir)}`, credentialHelper(github.cli), ''].join('\0')) throw new SetupError('gitTooOld')
 }
 
 /**
